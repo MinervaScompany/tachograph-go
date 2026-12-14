@@ -361,11 +361,21 @@ func parseVehicleRegistrationIdentificationRecordArray(data []byte, offset int) 
 		return nil, 0, fmt.Errorf("insufficient data for VRI record")
 	}
 	var unmarshalOpts dd.UnmarshalOptions
+	totalSize := headerSize + int(recordSize)
+	// #36: Gen2 V1 has a 14-byte VehicleRegistrationNumber, without nation.
+	if recordSize == 14 {
+		number, err := unmarshalOpts.UnmarshalStringValue(data[recordStart:recordEnd])
+		if err != nil {
+			return nil, 0, fmt.Errorf("unmarshal VRN: %w", err)
+		}
+		vrn := &ddv1.VehicleRegistrationIdentification{}
+		vrn.SetNumber(number)
+		return vrn, totalSize, nil
+	}
 	vrn, err := unmarshalOpts.UnmarshalVehicleRegistrationIdentification(data[recordStart:recordEnd])
 	if err != nil {
 		return nil, 0, fmt.Errorf("unmarshal VRI: %w", err)
 	}
-	totalSize := headerSize + int(recordSize)
 	return vrn, totalSize, nil
 }
 

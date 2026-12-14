@@ -58,13 +58,27 @@ func unmarshalTechnicalDataGen2V1(value []byte) (*vuv1.TechnicalDataGen2V1, erro
 	td.SetPairedSensors(pairedSensors)
 	offset += bytesRead
 
-	// VuCalibrationRecordArray
-	calRecords, bytesRead, err := parseCalibrationRecordArrayGen2V1(data, offset)
-	if err != nil {
-		return nil, fmt.Errorf("parse VuCalibrationRecordArray: %w", err)
+	// only VuCalibrationRecordArray is decoded, the other RecordArrays are skipped.
+	for offset < len(data) {
+		recordType, _, _, _, err := parseRecordArrayHeader(data, offset)
+		if err != nil {
+			return nil, fmt.Errorf("parse RecordArray header: %w", err)
+		}
+		if recordType != recordTypeCalibration && recordType != 0x03 { // 0x03: written by MarshalTechnicalDataGen2V1
+			size, err := sizeOfRecordArray(data, offset)
+			if err != nil {
+				return nil, fmt.Errorf("skip RecordArray type %#02x: %w", recordType, err)
+			}
+			offset += size
+			continue
+		}
+		calRecords, bytesRead, err := parseCalibrationRecordArrayGen2V1(data, offset)
+		if err != nil {
+			return nil, fmt.Errorf("parse VuCalibrationRecordArray: %w", err)
+		}
+		td.SetCalibrationRecords(calRecords)
+		offset += bytesRead
 	}
-	td.SetCalibrationRecords(calRecords)
-	offset += bytesRead
 
 	td.SetSignature(signature)
 
@@ -274,15 +288,19 @@ func parseSensorPairedRecordArrayGen2(data []byte, offset int) ([]*ddv1.SensorPa
 }
 
 // parseCalibrationRecordArrayGen2V1 parses a VuCalibrationRecordArray for Gen2 V1.
+// idxGen2V1WorkshopCardEnd: end of the 18-byte workshop FullCardNumber in a Gen2 V1 calibration record.
+const idxGen2V1WorkshopCardEnd = 91
+
 func parseCalibrationRecordArrayGen2V1(data []byte, offset int) ([]*vuv1.TechnicalDataGen2V1_CalibrationRecord, int, error) {
 	_, recordSize, noOfRecords, headerSize, err := parseRecordArrayHeader(data, offset)
 	if err != nil {
 		return nil, 0, err
 	}
 
+	// real Gen2 V1 records are 222 bytes, only the first 168 are decoded.
 	const expectedRecordSize = 168
-	if recordSize != expectedRecordSize {
-		return nil, 0, fmt.Errorf("expected Gen2 CalibrationRecord size %d, got %d", expectedRecordSize, recordSize)
+	if recordSize < expectedRecordSize {
+		return nil, 0, fmt.Errorf("expected Gen2 CalibrationRecord size >= %d, got %d", expectedRecordSize, recordSize)
 	}
 
 	var unmarshalOpts dd.UnmarshalOptions
@@ -294,7 +312,15 @@ func parseCalibrationRecordArrayGen2V1(data []byte, offset int) ([]*vuv1.Technic
 		if recEnd > len(data) {
 			return nil, 0, fmt.Errorf("insufficient data for CalibrationRecord %d", i)
 		}
-		parsed, err := parseOneCalibrationRecordGen2(unmarshalOpts, data[recStart:recEnd])
+		rec := data[recStart : recStart+expectedRecordSize]
+		if recordSize > expectedRecordSize {
+			// workshop card without generation byte, realigned with 0xFF (unspecified).
+			rec = make([]byte, 0, expectedRecordSize)
+			rec = append(rec, data[recStart:recStart+idxGen2V1WorkshopCardEnd]...)
+			rec = append(rec, 0xFF)
+			rec = append(rec, data[recStart+idxGen2V1WorkshopCardEnd:recStart+expectedRecordSize-1]...)
+		}
+		parsed, err := parseOneCalibrationRecordGen2(unmarshalOpts, rec)
 		if err != nil {
 			return nil, 0, fmt.Errorf("CalibrationRecord %d: %w", i, err)
 		}
