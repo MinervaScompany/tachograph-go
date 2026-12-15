@@ -3,8 +3,19 @@ name: Release
 on:
   push:
     branches: [main]
+    # Skip releases when only non-library files change.
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - ".agents/**"
+      - ".github/**"
+      - "LICENSE"
+      - "skills-lock.json"
 
-permissions: write-all
+permissions:
+  contents: write
+
+concurrency: release
 
 jobs:
   release:
@@ -12,6 +23,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
 
       - name: Install mise
         uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac # v2
@@ -19,11 +32,18 @@ jobs:
       - name: Build
         run: mise run build
 
-      - name: Run Go Semantic Release
-        uses: go-semantic-release/action@2e9dc4247a6004f8377781bef4cb9dad273a741f # v1
-        with:
-          allow-initial-development-versions: true
-          hooks: goreleaser
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # Fork versioning: <latest upstream release in main>-minervas.<N>.
+      # Upstream tags are fetched locally only to find the base; never pushed.
+      - name: Tag
+        run: |
+          if [ -n "$(git tag --points-at HEAD -l 'v*-minervas.*')" ]; then
+            echo "HEAD already tagged"; exit 0
+          fi
+          git fetch --no-tags https://github.com/way-platform/tachograph-go '+refs/tags/v*:refs/tags/v*'
+          base=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-*')
+          last=$(git tag -l "$base-minervas.*" --sort=-v:refname | head -1)
+          n=${last##*.}
+          next="$base-minervas.$(( ${n:-0} + 1 ))"
+          git tag "$next"
+          git push origin "refs/tags/$next"
+          echo "Tagged $next" >> "$GITHUB_STEP_SUMMARY"
