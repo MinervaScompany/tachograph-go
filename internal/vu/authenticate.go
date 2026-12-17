@@ -276,14 +276,45 @@ func (opts AuthenticateOptions) verifyGen2DataSignature(record *vuv1.RawVehicleU
 		return fmt.Errorf("no signature present in Gen2 record")
 	}
 
-	// For Gen2, the signature is over all the data in the transfer
+	// #39: verify R || S without the SignatureRecordArray header.
+	if len(signature) > 5 && signature[0] == 0x08 {
+		signature = signature[5:]
+	}
+
+	// #39: the Overview certificates are not signed.
+	signedData := data
+	if t := record.GetType(); t == vuv1.TransferType_OVERVIEW_GEN2_V1 || t == vuv1.TransferType_OVERVIEW_GEN2_V2 {
+		skip, err := sizeOfCertificateRecordArrays(data)
+		if err != nil {
+			auth.SetStatus(securityv1.Authentication_DATA_SIGNATURE_INVALID)
+			return fmt.Errorf("overview certificates: %w", err)
+		}
+		signedData = data[skip:]
+	}
+
 	// The signature format is plain ECDSA (R || S)
-	if err := security.VerifyEccDataSignature(data, signature, vuCert); err != nil {
+	if err := security.VerifyEccDataSignature(signedData, signature, vuCert); err != nil {
 		auth.SetStatus(securityv1.Authentication_DATA_SIGNATURE_INVALID)
 		return fmt.Errorf("data signature verification failed: %w", err)
 	}
 
 	return nil
+}
+
+// sizeOfCertificateRecordArrays: size of the two certificate RecordArrays of a Gen2 Overview.
+func sizeOfCertificateRecordArrays(data []byte) (int, error) {
+	offset := 0
+	for range 2 {
+		if offset+5 > len(data) {
+			return 0, fmt.Errorf("insufficient data for certificate RecordArray header at %d", offset)
+		}
+		size := int(binary.BigEndian.Uint16(data[offset+1:offset+3])) * int(binary.BigEndian.Uint16(data[offset+3:offset+5]))
+		offset += 5 + size
+		if offset > len(data) {
+			return 0, fmt.Errorf("insufficient data for certificate RecordArray ending at %d", offset)
+		}
+	}
+	return offset, nil
 }
 
 // findOverviewRecord finds the first Gen1 Overview record in the file.

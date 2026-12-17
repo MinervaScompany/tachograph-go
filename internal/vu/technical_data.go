@@ -89,8 +89,18 @@ func sizeOfTechnicalDataGen1(data []byte) (totalSize, signatureSize int, err err
 	return offset, gen1SignatureSize, nil
 }
 
+// RecordTypes of the SignatureRecordArray and VuCalibrationRecordArray.
+const (
+	recordTypeSignature   = 0x08
+	recordTypeCalibration = 0x0C
+)
+
 // sizeOfTechnicalDataGen2V1 calculates size by parsing all Gen2 V1 RecordArrays.
+// real data has more RecordArrays and ends at the SignatureRecordArray.
 func sizeOfTechnicalDataGen2V1(data []byte) (totalSize, signatureSize int, err error) {
+	if total, sig, ok := sizeUntilSignatureRecordArray(data); ok {
+		return total, sig, nil
+	}
 	offset := 0
 
 	// VuIdentificationRecordArray
@@ -123,6 +133,23 @@ func sizeOfTechnicalDataGen2V1(data []byte) (totalSize, signatureSize int, err e
 	offset += size
 
 	return offset, signatureSizeGen2, nil
+}
+
+// sizeUntilSignatureRecordArray: size up to the SignatureRecordArray included, ok=false if none.
+func sizeUntilSignatureRecordArray(data []byte) (totalSize, signatureSize int, ok bool) {
+	const maxRecordArrays = 16
+	offset := 0
+	for range maxRecordArrays {
+		size, err := sizeOfRecordArray(data, offset)
+		if err != nil || offset+size > len(data) {
+			return 0, 0, false
+		}
+		if data[offset] == recordTypeSignature {
+			return offset + size, size, true
+		}
+		offset += size
+	}
+	return 0, 0, false
 }
 
 // sizeOfTechnicalDataGen2V2 calculates size by parsing all Gen2 V2 RecordArrays.
